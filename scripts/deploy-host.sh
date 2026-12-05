@@ -14,6 +14,7 @@ readonly DEFAULT_DIR="/opt/llm-auth-bridge"
 readonly CONTAINER="llm-auth-bridge-voice"
 readonly DEFAULT_UDP_MIN=40000
 readonly DEFAULT_UDP_MAX=40099
+readonly DEFAULT_LISTEN_PORT=21387
 TMP_DIR=""
 INSTALL_MODE=false
 
@@ -22,7 +23,7 @@ usage() {
 Usage:
   deploy-host.sh install --run-id N [--compose-dir DIR] [--public-ip IP]
                          [--udp-min PORT] [--udp-max PORT]
-                         [--admin-user NAME] [--dry-run]
+                         [--admin-user NAME] [--listen-port PORT] [--dry-run]
   deploy-host.sh update --run-id N [--compose-dir DIR] [--public-ip IP]
                         [--udp-min PORT] [--udp-max PORT] [--dry-run]
   deploy-host.sh rollback [--compose-dir DIR] [--dry-run]
@@ -34,6 +35,10 @@ Prerequisites: install requires root, Docker with its Compose plugin, and gh
 logged in. If gh is missing, install uses apt-get only on Debian/Ubuntu. From
 a trusted workstation, provision gh without showing the token:
   gh auth token | ssh root@HOST 'umask 077; mkdir -p /root/.config/gh; cat > /root/.config/gh/hosts.yml; chmod 600 /root/.config/gh/hosts.yml'
+
+The service uses host networking, matching docker-compose.yml: it listens on
+127.0.0.1:PORT (--listen-port, default 21387) and no Docker port mapping or
+docker-proxy is created for the UDP range.
 
 The cloud security group must allow the configured UDP range. Behind NAT, pass
 the host public IPv4 with --public-ip (otherwise update queries ifconfig.me).
@@ -120,15 +125,14 @@ services:
     image: "$1"
     container_name: $CONTAINER
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:21387:8090"
-      - "$4-$5:$4-$5/udp"
+    network_mode: host
+    mem_limit: 256m
     environment:
       VOICE_AUTH_USERNAME: \${VOICE_AUTH_USERNAME}
       VOICE_AUTH_PASSWORD: \${VOICE_AUTH_PASSWORD}
       VOICE_TOKEN_ENCRYPTION_KEY: \${VOICE_TOKEN_ENCRYPTION_KEY}
       VOICE_TLS: "false"
-      VOICE_LISTEN_ADDR: 0.0.0.0:8090
+      VOICE_LISTEN_ADDR: 127.0.0.1:$LISTEN_PORT
       VOICE_ENV: production
       VOICE_DATABASE_FILE: /app/data/voice.db
       VOICE_RELAY_ENABLED: "true"
@@ -138,7 +142,7 @@ services:
     volumes:
       - voice-data:/app/data
     healthcheck:
-      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8090/login"]
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:$LISTEN_PORT/login"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -269,6 +273,7 @@ PUBLIC_IP=""
 UDP_MIN=$DEFAULT_UDP_MIN
 UDP_MAX=$DEFAULT_UDP_MAX
 ADMIN_USER='admin'
+LISTEN_PORT=$DEFAULT_LISTEN_PORT
 DRY_RUN=false
 PURGE_DATA=false
 while (($#)); do
@@ -279,6 +284,7 @@ while (($#)); do
     --udp-min) (($# >= 2)) || die "$1 requires a value"; UDP_MIN=$2; shift 2 ;;
     --udp-max) (($# >= 2)) || die "$1 requires a value"; UDP_MAX=$2; shift 2 ;;
     --admin-user) (($# >= 2)) || die "$1 requires a value"; ADMIN_USER=$2; shift 2 ;;
+    --listen-port) (($# >= 2)) || die "$1 requires a value"; LISTEN_PORT=$2; shift 2 ;;
     --dry-run) DRY_RUN=true; shift ;;
     --purge-data) PURGE_DATA=true; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -295,6 +301,7 @@ case "$COMMAND" in
     [[ "$RUN_ID" =~ ^[0-9]+$ ]] || die "install requires --run-id N"
     valid_port "$UDP_MIN" || die "invalid UDP minimum port: $UDP_MIN"
     valid_port "$UDP_MAX" || die "invalid UDP maximum port: $UDP_MAX"
+    valid_port "$LISTEN_PORT" || die "invalid listen port: $LISTEN_PORT"
     (( 10#$UDP_MIN <= 10#$UDP_MAX )) || die "UDP minimum exceeds maximum"
     [[ "$ADMIN_USER" =~ ^[A-Za-z0-9_.-]+$ ]] || die "admin username must contain only letters, numbers, '.', '_' or '-'"
     [[ ! -e "$COMPOSE_FILE" ]] || die "$COMPOSE_FILE already exists; use update"
