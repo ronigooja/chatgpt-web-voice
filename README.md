@@ -4,12 +4,11 @@ This is the [ronigooja fork](https://github.com/ronigooja/chatgpt-web-voice),
 maintained for llm-auth-bridge credential synchronization and Zoe integration.
 See [fork provenance and verification](docs/FORK.md) and the
 [bridge-v1 API](docs/BRIDGE_V1.md). The upstream usage documentation follows.
-The upstream GHCR badge and examples below describe upstream artifacts; they do
-not identify a build containing this fork's changes.
+This fork publishes no registry image; build one with the
+[GitHub Actions image artifact](#github-actions-image-artifact).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.22%2B-00ADD8)](https://go.dev/)
-[![GHCR](https://img.shields.io/badge/ghcr.io-space3044%2Fchatgpt--web--voice-2496ED)](https://github.com/Space3044/chatgpt-web-voice/pkgs/container/chatgpt-web-voice)
 
 自托管的 **ChatGPT.com Web Voice 网关**。
 
@@ -96,18 +95,18 @@ go build -buildvcs=false -o bin/server ./cmd/server
 
 ## Docker 部署
 
-推荐使用 Docker Compose 部署。仓库根目录的 `docker-compose.yml` 已指向发布镜像：
+推荐使用 Docker Compose 部署。本 fork 不发布镜像：先按下方「GitHub Actions image artifact」构建并 `docker load`，再把 `docker-compose.yml` 的 `image` 改为 `IMAGE_TAG` 文件中的标签：
 
 ```text
-ghcr.io/space3044/chatgpt-web-voice:main
+llm-auth-bridge-voice:main-<sha7>
 ```
 
 默认配置要点（`docker-compose.yml`）：
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| `image` | `ghcr.io/space3044/chatgpt-web-voice:main` | 发布镜像 |
-| `pull_policy` | `always` | 每次 up 尝试拉取最新镜像 |
+| `image` | `llm-auth-bridge-voice:main-<sha7>` | 由 Actions artifact 加载的本地镜像 |
+| `pull_policy` | `never` | 只用本机已加载的镜像，不访问 registry |
 | `network_mode` | `host` | 共用宿主机网络，出站走宿主机透明代理（如 dae） |
 | `mem_limit` | `256m` | 容器内存上限（curl-impersonate 子进程略高于纯 Go） |
 | `volumes` | `./data:/app/data` | SQLite 等数据持久化 |
@@ -147,7 +146,6 @@ docker compose up -d
 ```bash
 docker compose ps
 docker compose logs -f chatgpt-web-voice
-docker compose pull
 docker compose up -d
 docker compose restart chatgpt-web-voice
 docker compose down
@@ -491,4 +489,4 @@ MIT。研究 / 自托管网关用途。
 与 OpenAI 无关联；请遵守 OpenAI 服务条款与当地法律法规。
 
 - 参考源码：https://github.com/dyhhhhhh/chatgpt-web-voice
-- 容器镜像：https://github.com/Space3044/chatgpt-web-voice/pkgs/container/chatgpt-web-voice
+- 本 fork：https://github.com/ronigooja/chatgpt-web-voice

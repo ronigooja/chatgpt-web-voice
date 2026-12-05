@@ -45,7 +45,7 @@ ARG BUILD_DATE=unknown
 
 LABEL org.opencontainers.image.title="chatgpt-web-voice" \
   org.opencontainers.image.description="Self-hosted ChatGPT.com Web Voice gateway" \
-  org.opencontainers.image.source="https://github.com/Space3044/chatgpt-web-voice" \
+  org.opencontainers.image.source="https://github.com/ronigooja/chatgpt-web-voice" \
   org.opencontainers.image.licenses="MIT" \
   org.opencontainers.image.version="${VERSION}" \
   org.opencontainers.image.revision="${REVISION}" \

@@ -1,7 +1,8 @@
 services:
   chatgpt-web-voice:
-    image: ghcr.io/space3044/chatgpt-web-voice:main
-    pull_policy: always
+    # Loaded from the "Build image artifact" workflow; set to the tag in its IMAGE_TAG file.
+    image: llm-auth-bridge-voice:main-<sha7>
+    pull_policy: never
     container_name: chatgpt-web-voice
     network_mode: host
     mem_limit: 256m
