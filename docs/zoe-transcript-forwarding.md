@@ -10,6 +10,22 @@ Set `VOICE_UPSTREAM_ROUTE=avas`, enable the media relay, and configure:
 | `VOICE_ZOE_TOKEN_FILE` | Mounted secret file containing Zoe's voice runner bearer. Read at startup; never put the value in compose or logs. |
 | `VOICE_ZOE_GATEWAY_API_KEY_ID` | Numeric ID of the enabled gateway API key whose secret Zoe uses as `ZOE_VOICE_GATEWAY_API_KEY`. Defaults to `0` (gateway-owned admission disabled). Do not set this to a secret, prefix, or instance ID. |
 
+`scripts/deploy-host.sh install` and `update` set these with `--zoe-url`,
+`--zoe-token-file` and `--zoe-key-id` (all three together; also sets
+`VOICE_UPSTREAM_ROUTE=avas`). The token file is mounted read-only at
+`/run/secrets/zoe_runner_token`. Without those options the script writes no Zoe
+settings, and the gateway rejects every dial with `503` at `creation_stage=admission`.
+
+Where the values come from:
+
+- Runner bearer: Zoe's voice ingest token, the file named by
+  `ZOE_VOICE_INGEST_TOKEN_FILE` in Zoe's stack environment. Copy it to the
+  gateway host as a file readable by the container user, mode 600; never paste it
+  into commands, compose or logs.
+- Key ID: create a gateway API key on the admin keys page, store its secret as
+  Zoe's `ZOE_VOICE_GATEWAY_API_KEY` (`zoe voice configure`), and use that key's
+  numeric ID here. The key must stay enabled.
+
 Expose the Apple routes at the HTTPS origin advertised by Zoe. If terminating
 TLS at a reverse proxy, do not expose the plaintext gateway listener and
 disable headers/body logging for these routes. Upgrade Zoe, gateway, and Apple

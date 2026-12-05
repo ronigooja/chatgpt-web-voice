@@ -23,9 +23,11 @@ usage() {
 Usage:
   deploy-host.sh install --run-id N [--compose-dir DIR] [--public-ip IP]
                          [--udp-min PORT] [--udp-max PORT]
-                         [--admin-user NAME] [--listen-port PORT] [--dry-run]
+                         [--admin-user NAME] [--listen-port PORT]
+                         [ZOE OPTIONS] [--dry-run]
   deploy-host.sh update --run-id N [--compose-dir DIR] [--public-ip IP]
-                        [--udp-min PORT] [--udp-max PORT] [--dry-run]
+                        [--udp-min PORT] [--udp-max PORT]
+                        [ZOE OPTIONS] [--dry-run]
   deploy-host.sh rollback [--compose-dir DIR] [--dry-run]
   deploy-host.sh status [--compose-dir DIR]
   deploy-host.sh uninstall [--compose-dir DIR] [--purge-data]
@@ -49,6 +51,18 @@ checksum and source revision, keep compose.yaml.prev, validate Compose, wait
 for a healthy container, and restore the previous compose file on failure.
 Any restart interrupts live calls. --dry-run prints planned content without
 creating files or downloading artifacts.
+
+ZOE OPTIONS enable gateway-owned calls and must be given together:
+  --zoe-url URL            Zoe HTTPS base URL (VOICE_ZOE_URL)
+  --zoe-token-file PATH    absolute host path of the file holding Zoe's voice
+                           runner bearer (Zoe's voice ingest token); mounted
+                           read-only at /run/secrets/zoe_runner_token and must
+                           be readable by the container user. Its value is
+                           never read, printed or put in compose.
+  --zoe-key-id N           numeric ID of the enabled gateway API key (from the
+                           admin keys page) whose secret Zoe uses
+They also set VOICE_UPSTREAM_ROUTE=avas. Without them, update keeps any
+existing Zoe settings unchanged; install creates none.
 USAGE
 }
 
@@ -172,13 +186,24 @@ generate_install_secrets() {
   write_install_env
 }
 
+validate_zoe_options() {
+  if [[ -z "$ZOE_URL$ZOE_TOKEN_FILE$ZOE_KEY_ID" ]]; then return 0; fi
+  [[ -n "$ZOE_URL" && -n "$ZOE_TOKEN_FILE" && -n "$ZOE_KEY_ID" ]] || die "--zoe-url, --zoe-token-file and --zoe-key-id must be given together"
+  [[ "$ZOE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || die "--zoe-url must be an HTTPS origin without path, query or credentials"
+  [[ "$ZOE_TOKEN_FILE" == /* && "$ZOE_TOKEN_FILE" != *[\"\'\\:\ ]* ]] || die "--zoe-token-file must be an absolute path without spaces, quotes, backslashes or colons"
+  [[ "$ZOE_KEY_ID" =~ ^[1-9][0-9]*$ ]] || die "--zoe-key-id must be a positive integer"
+  if [[ "$DRY_RUN" != true ]]; then
+    [[ -f "$ZOE_TOKEN_FILE" && ! -L "$ZOE_TOKEN_FILE" && -s "$ZOE_TOKEN_FILE" ]] || die "--zoe-token-file must be a non-empty regular file"
+  fi
+}
 update_compose() {
-  python3 - "$COMPOSE_FILE" "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MAX" "$1" <<'PY'
+  python3 - "${2:-$COMPOSE_FILE}" "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MAX" "$1" "$ZOE_URL" "$ZOE_TOKEN_FILE" "$ZOE_KEY_ID" <<'PY'
 import difflib
 import pathlib
 import re
 import sys
-path, image, public_ip, udp_min, udp_max, dry_run = sys.argv[1:]
+path, image, public_ip, udp_min, udp_max, dry_run, *zoe = sys.argv[1:]
+zoe_url, zoe_token_file, zoe_key_id = (zoe + ["", "", ""])[:3]
 p = pathlib.Path(path)
 with p.open(newline="") as f:
     old = f.read()
@@ -206,6 +231,8 @@ if env_i is None:
     block.insert(env_i, "    environment:\n")
 env_end = before_trailing_blanks(section_end(env_i))
 values = {"VOICE_RELAY_ENABLED": '"true"', "VOICE_RELAY_PUBLIC_IP": f'"{public_ip}"', "VOICE_RELAY_UDP_PORT_MIN": f'"{udp_min}"', "VOICE_RELAY_UDP_PORT_MAX": f'"{udp_max}"'}
+if zoe_url:
+    values.update({"VOICE_UPSTREAM_ROUTE": '"avas"', "VOICE_ZOE_URL": f'"{zoe_url}"', "VOICE_ZOE_TOKEN_FILE": '"/run/secrets/zoe_runner_token"', "VOICE_ZOE_GATEWAY_API_KEY_ID": f'"{zoe_key_id}"'})
 for name, value in values.items():
     found = next((i for i in range(env_i + 1, env_end) if block[i].startswith("      " + name + ":")), None)
     if found is None:
@@ -213,6 +240,18 @@ for name, value in values.items():
         env_end += 1
     else:
         block[found] = f"      {name}: {value}\n"
+if zoe_url:
+    mount = f'      - "{zoe_token_file}:/run/secrets/zoe_runner_token:ro"\n'
+    vol_i = key("volumes")
+    if vol_i is None:
+        vol_i = before_trailing_blanks(len(block))
+        block.insert(vol_i, "    volumes:\n")
+    vol_end = before_trailing_blanks(section_end(vol_i))
+    existing = next((i for i in range(vol_i + 1, vol_end) if "/run/secrets/zoe_runner_token" in block[i]), None)
+    if existing is None:
+        block.insert(vol_end, mount)
+    else:
+        block[existing] = mount
 network_i = key("network_mode")
 host_network = network_i is not None and re.fullmatch(r'''\s*(?:host|"host"|'host')\s*(?:#.*)?''', block[network_i].split(":", 1)[1]) is not None
 if not host_network:
@@ -276,8 +315,14 @@ ADMIN_USER='admin'
 LISTEN_PORT=$DEFAULT_LISTEN_PORT
 DRY_RUN=false
 PURGE_DATA=false
+ZOE_URL=""
+ZOE_TOKEN_FILE=""
+ZOE_KEY_ID=""
 while (($#)); do
   case "$1" in
+    --zoe-url) (($# >= 2)) || die "$1 requires a value"; ZOE_URL=$2; shift 2 ;;
+    --zoe-token-file) (($# >= 2)) || die "$1 requires a value"; ZOE_TOKEN_FILE=$2; shift 2 ;;
+    --zoe-key-id) (($# >= 2)) || die "$1 requires a value"; ZOE_KEY_ID=$2; shift 2 ;;
     --compose-dir) (($# >= 2)) || die "$1 requires a value"; COMPOSE_DIR=$2; shift 2 ;;
     --run-id) (($# >= 2)) || die "$1 requires a value"; RUN_ID=$2; shift 2 ;;
     --public-ip) (($# >= 2)) || die "$1 requires a value"; PUBLIC_IP=$2; shift 2 ;;
@@ -306,12 +351,20 @@ case "$COMMAND" in
     [[ "$ADMIN_USER" =~ ^[A-Za-z0-9_.-]+$ ]] || die "admin username must contain only letters, numbers, '.', '_' or '-'"
     [[ ! -e "$COMPOSE_FILE" ]] || die "$COMPOSE_FILE already exists; use update"
     [[ ! -e "$ENV_FILE" ]] || die "$ENV_FILE already exists; use update"
+    validate_zoe_options
     if [[ "$DRY_RUN" == true ]]; then
       [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP='<public-ip>'
       valid_ipv4 "$PUBLIC_IP" 2>/dev/null || [[ "$PUBLIC_IP" == '<public-ip>' ]] || die "invalid public IPv4: $PUBLIC_IP"
       IMAGE_TAG="ghcr.io/$REPO:run-$RUN_ID"
       echo "Planned $COMPOSE_FILE (mode 644):"
-      render_compose "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MIN" "$UDP_MAX"
+      if [[ -n "$ZOE_URL" ]]; then
+        TMP_DIR=$(mktemp -d)
+        render_compose "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MIN" "$UDP_MAX" >"$TMP_DIR/compose.yaml"
+        update_compose false "$TMP_DIR/compose.yaml"
+        cat "$TMP_DIR/compose.yaml"
+      else
+        render_compose "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MIN" "$UDP_MAX"
+      fi
       echo "Files that would be created:"
       echo "  $COMPOSE_FILE (mode 644)"
       echo "  $ENV_FILE (mode 600)"
@@ -325,6 +378,7 @@ case "$COMMAND" in
     [[ ! -e "$COMPOSE_FILE" && ! -e "$ENV_FILE" ]] || die "compose.yaml or .env appeared during install; refusing to overwrite"
     generate_install_secrets
     render_compose "$IMAGE_TAG" "$PUBLIC_IP" "$UDP_MIN" "$UDP_MIN" "$UDP_MAX" >"$COMPOSE_FILE"
+    [[ -z "$ZOE_URL" ]] || update_compose false
     chmod 644 "$COMPOSE_FILE"
     cp -p "$COMPOSE_FILE" "$PREVIOUS_FILE"
     chmod 644 "$PREVIOUS_FILE"
@@ -341,6 +395,7 @@ case "$COMMAND" in
     valid_port "$UDP_MAX" || die "invalid UDP maximum port: $UDP_MAX"
     (( 10#$UDP_MIN <= 10#$UDP_MAX )) || die "UDP minimum exceeds maximum"
     [[ -f "$COMPOSE_FILE" ]] || die "missing $COMPOSE_FILE"
+    validate_zoe_options
     need docker; need gh; need sha256sum; need python3
     resolve_public_ip
     prepare_artifact
