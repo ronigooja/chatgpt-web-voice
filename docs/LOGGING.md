@@ -20,6 +20,13 @@ gateway activity is known; a failure waits at most one second for stats before
 teardown. Gateway writes count successful local API calls, not remote delivery
 acknowledgments.
 
+Each leg's `rtp.last_read_*` fields also count inter-packet gaps (`last_read_max_gap_ms`,
+`last_read_gaps_over_{60,120,250}ms`, cumulative). Opus packets arrive every 20 ms, so
+gaps indicate loss or stalls before the gateway. `receiver_report` per leg holds the
+remote receiver's latest RTCP report on audio the gateway sent it (cumulative loss,
+last and maximum interval loss, jitter). Direction: `peer_a` is the gateway-to-client
+downlink, `peer_b*` the gateway-to-upstream uplink.
+
 Candidate and pair rows use opaque candidate indexes. Remote rows identify type,
 protocol, address family and selection. Pair rows carry application counters and
 deltas; Pion credits received traffic to the selected pair, not necessarily to

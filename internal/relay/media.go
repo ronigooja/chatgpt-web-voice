@@ -43,6 +43,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"golang.org/x/net/proxy"
@@ -482,7 +483,7 @@ func (r *PionRelay) NewSession(ctx context.Context, clientOffer string, route Ro
 	if err != nil {
 		return fail("add peer A audio track", err)
 	}
-	go session.drainRTCP("peer-a", downstreamSender)
+	go session.drainRTCP("peer-a", &session.diag.client, downstreamSender)
 	downstream.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		if !strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeOpus) {
 			return
@@ -561,7 +562,7 @@ func (s *pionSession) buildLeg(ctx context.Context, route Route) (*leg, string, 
 	if err != nil {
 		return failLeg("add peer B audio track", err)
 	}
-	go s.drainRTCP(name, sender)
+	go s.drainRTCP(name, l.activity, sender)
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		if !strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeOpus) {
 			return
@@ -1052,7 +1053,7 @@ func (s *pionSession) relayClientRTP(source *webrtc.TrackRemote) {
 			}
 			return
 		}
-		s.diag.client.rtpRead.success(time.Now())
+		s.diag.client.rtpRead.packet(time.Now())
 		normalizeRTPPacket(packet)
 		l := s.activeLeg()
 		if l == nil || l.toUpstream == nil {
@@ -1082,7 +1083,7 @@ func (s *pionSession) relayUpstreamRTP(l *leg, source int, track *webrtc.TrackRe
 			}
 			return
 		}
-		l.activity.rtpRead.success(time.Now())
+		l.activity.rtpRead.packet(time.Now())
 		if s.activeLeg() != l {
 			continue
 		}
@@ -1108,13 +1109,23 @@ func normalizeRTPPacket(packet *rtp.Packet) {
 	packet.Extensions = nil
 }
 
-func (s *pionSession) drainRTCP(name string, sender *webrtc.RTPSender) {
+func (s *pionSession) drainRTCP(name string, activity *peerActivity, sender *webrtc.RTPSender) {
 	for {
-		if _, _, err := sender.ReadRTCP(); err != nil {
+		packets, _, err := sender.ReadRTCP()
+		if err != nil {
 			if !isClosedMediaError(err, s.done) {
 				s.logger.Debug("relay: RTCP reader stopped", "peer", name, "error", err)
 			}
 			return
+		}
+		now := time.Now()
+		for _, packet := range packets {
+			switch p := packet.(type) {
+			case *rtcp.ReceiverReport:
+				activity.receiverReport.observe(now, p.Reports)
+			case *rtcp.SenderReport:
+				activity.receiverReport.observe(now, p.Reports)
+			}
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -91,6 +92,33 @@ func TestPeerDiagnosticsActivity(t *testing.T) {
 		"gateway_activity.peer_a.datachannel.last_read_messages": float64(2), "gateway_activity.peer_a.datachannel.last_read_bytes": float64(16),
 		"gateway_activity.peer_b2.rtp.last_write_packets": float64(1), "gateway_activity.peer_b2.rtp.last_write_age_ms": float64(50),
 		"gateway_activity.peer_b2.rtp.last_write_error_class": "closed", "gateway_activity.peer_b2.rtp.last_write_error_age_ms": float64(38),
+	} {
+		assertDiag(t, log, key, want)
+	}
+}
+
+func TestPeerDiagnosticsRTPGapsAndReceiverReport(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	d := newPeerDiagnostics(nil, func() time.Time { return now })
+	b := d.addLeg("peer-b1")
+	for _, step := range []time.Duration{0, 20, 70, 20, 300, 130} {
+		now = now.Add(step * time.Millisecond)
+		b.rtpRead.packet(now)
+	}
+	d.client.receiverReport.observe(now, []rtcp.ReceptionReport{{FractionLost: 26, TotalLost: 7, Jitter: 480}})
+	d.client.receiverReport.observe(now, []rtcp.ReceptionReport{{FractionLost: 0, TotalLost: 7, Jitter: 96}})
+	log := logDiagAttrs(t, d.sessionAttrs())
+	for key, want := range map[string]any{
+		"gateway_activity.peer_b1.rtp.last_read_packets":           float64(6),
+		"gateway_activity.peer_b1.rtp.last_read_max_gap_ms":        float64(300),
+		"gateway_activity.peer_b1.rtp.last_read_gaps_over_60ms":    float64(3),
+		"gateway_activity.peer_b1.rtp.last_read_gaps_over_120ms":   float64(2),
+		"gateway_activity.peer_b1.rtp.last_read_gaps_over_250ms":   float64(1),
+		"gateway_activity.peer_a.receiver_report.reports":          float64(2),
+		"gateway_activity.peer_a.receiver_report.total_lost":       float64(7),
+		"gateway_activity.peer_a.receiver_report.last_jitter_ms":   float64(2),
+		"gateway_activity.peer_a.receiver_report.max_loss_percent": float64(26) * 100 / 256,
+		"gateway_activity.peer_b1.receiver_report.reports":         float64(0),
 	} {
 		assertDiag(t, log, key, want)
 	}

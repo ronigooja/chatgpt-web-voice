@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -51,6 +54,9 @@ type trafficActivity struct {
 	last  atomic.Int64
 	count atomic.Uint64
 	bytes atomic.Uint64
+
+	maxGap atomic.Int64
+	gaps   [len(rtpGapThresholdsMS)]atomic.Uint64
 	// A timestamp per class keeps the age and class consistent without a lock.
 	errors [len(activityErrorNames)]atomic.Int64
 }
@@ -62,6 +68,34 @@ func (a *trafficActivity) success(now time.Time) {
 
 func (a *trafficActivity) failure(now time.Time, class activityError) {
 	a.errors[class].Store(now.UnixNano())
+}
+
+var rtpGapThresholdsMS = [...]int64{60, 120, 250}
+
+func (a *trafficActivity) packet(now time.Time) {
+	if previous := a.last.Load(); previous > 0 {
+		gap := (now.UnixNano() - previous) / int64(time.Millisecond)
+		for i, threshold := range rtpGapThresholdsMS {
+			if gap > threshold {
+				a.gaps[i].Add(1)
+			}
+		}
+		for {
+			current := a.maxGap.Load()
+			if gap <= current || a.maxGap.CompareAndSwap(current, gap) {
+				break
+			}
+		}
+	}
+	a.success(now)
+}
+
+func (a *trafficActivity) gapAttrs() []slog.Attr {
+	attrs := []slog.Attr{slog.Int64("last_read_max_gap_ms", a.maxGap.Load())}
+	for i, threshold := range rtpGapThresholdsMS {
+		attrs = append(attrs, slog.Uint64("last_read_gaps_over_"+strconv.FormatInt(threshold, 10)+"ms", a.gaps[i].Load()))
+	}
+	return attrs
 }
 
 func (a *trafficActivity) message(now time.Time, size int) {
@@ -100,14 +134,49 @@ func (a *trafficActivity) attrs(now time.Time, direction, unit string) []slog.At
 	return attrs
 }
 
+const opusClockRate = 48000
+
+type receiverReportActivity struct {
+	reports, lost, fraction, maxFraction, jitterMS, lastAt atomic.Int64
+}
+
+func (r *receiverReportActivity) observe(now time.Time, reports []rtcp.ReceptionReport) {
+	for _, report := range reports {
+		r.reports.Add(1)
+		r.lost.Store(int64(report.TotalLost))
+		r.fraction.Store(int64(report.FractionLost))
+		r.jitterMS.Store(int64(report.Jitter) * 1000 / opusClockRate)
+		for {
+			current := r.maxFraction.Load()
+			if int64(report.FractionLost) <= current || r.maxFraction.CompareAndSwap(current, int64(report.FractionLost)) {
+				break
+			}
+		}
+		r.lastAt.Store(now.UnixNano())
+	}
+}
+
+func (r *receiverReportActivity) attrs(now time.Time) slog.Attr {
+	return slog.GroupAttrs("receiver_report",
+		slog.Int64("reports", r.reports.Load()),
+		slog.Int64("total_lost", r.lost.Load()),
+		slog.Float64("last_loss_percent", float64(r.fraction.Load())*100/256),
+		slog.Float64("max_loss_percent", float64(r.maxFraction.Load())*100/256),
+		slog.Int64("last_jitter_ms", r.jitterMS.Load()),
+		slog.Any("last_age_ms", activityAge(now, r.lastAt.Load())),
+	)
+}
+
 type peerActivity struct {
 	rtpRead, rtpWrite   trafficActivity
 	dataRead, dataWrite trafficActivity
+	receiverReport      receiverReportActivity
 }
 
 func (a *peerActivity) attrs(now time.Time, name string) slog.Attr {
 	return slog.GroupAttrs(name,
-		slog.GroupAttrs("rtp", append(a.rtpRead.attrs(now, "last_read", "packets"), a.rtpWrite.attrs(now, "last_write", "packets")...)...),
+		a.receiverReport.attrs(now),
+		slog.GroupAttrs("rtp", slices.Concat(a.rtpRead.attrs(now, "last_read", "packets"), a.rtpRead.gapAttrs(), a.rtpWrite.attrs(now, "last_write", "packets"))...),
 		slog.GroupAttrs("datachannel", append(a.dataRead.attrs(now, "last_read", "messages"), a.dataWrite.attrs(now, "last_write", "messages")...)...),
 	)
 }
