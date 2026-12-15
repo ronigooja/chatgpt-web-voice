@@ -38,10 +38,16 @@ candidate evidence; source and sample-age fields distinguish it from live stats.
 | --- | --- | --- |
 | `relay peer disconnected`, `relay peer failed`, `relay session failed` | WARN | Existing transport or relay failure |
 | `relay peer sample` | DEBUG | Periodic peer-a snapshot |
+| `relay upstream selected candidate pair` | INFO | Each observed upstream leg selection change |
 | `relay session created`, `relay session closing`, `relay session closed` | INFO | Normal lifecycle; also the completion of an unexpected close |
 | `relay session closing` | WARN | Unexpected sideband or client DataChannel loss, unless peer-a failure already supplied the warning |
 | `relay sideband closed` | DEBUG | Local teardown or sideband close without a tracked session drop |
 | `relay sideband upstream error event` | WARN | An upstream error report; safe machine-code class and message-length class only |
+
+Only `relay upstream selected candidate pair` may include a candidate IP and port.
+For a tunnel these identify the original upstream target, not the loopback listener
+or proxy; unresolved endpoints are unavailable. Never log SDP, ICE credentials,
+proxy URLs or credentials, local candidate addresses, or full candidate objects.
 
 Unexpected sideband closes attach cause, last-read age and frame counts to both
 lifecycle lines. A final upstream error event or a failed last write is evidence

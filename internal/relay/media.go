@@ -36,6 +36,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,8 +113,10 @@ type leg struct {
 	proxyScheme string
 	localOffer  string
 
-	tunnelsMu sync.Mutex
-	tunnels   []*tcpCandidateTunnel
+	tunnelsMu    sync.Mutex
+	tunnels      []*tcpCandidateTunnel
+	selectedMu   sync.Mutex
+	selectedPair *upstreamPairIdentity
 
 	readyMu   sync.Mutex
 	ready     chan struct{}
@@ -987,6 +990,13 @@ func (s *pionSession) handlePeerAState(state webrtc.PeerConnectionState) {
 // installLegHandlers wires peer B state changes for one leg. A failure of the
 // active leg fails the session; a failure of a pending leg only aborts the swap.
 func (s *pionSession) installLegHandlers(l *leg) {
+	if sctp := l.pc.SCTP(); sctp != nil {
+		if dtls := sctp.Transport(); dtls != nil {
+			if transport := dtls.ICETransport(); transport != nil {
+				transport.OnSelectedCandidatePairChange(func(pair *webrtc.ICECandidatePair) { s.logUpstreamSelectedPair(l, pair) })
+			}
+		}
+	}
 	l.pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		logger := s.logger.With("peer", l.name, "state", state.String())
 		switch state {
@@ -1015,6 +1025,61 @@ func (s *pionSession) installLegHandlers(l *leg) {
 			logger.Debug("relay peer state changed")
 		}
 	})
+}
+
+type upstreamPairIdentity struct {
+	local, remote webrtc.ICECandidate
+}
+
+// logUpstreamSelectedPair never includes local addresses or unresolved loopback endpoints.
+func (s *pionSession) logUpstreamSelectedPair(l *leg, pair *webrtc.ICECandidatePair) {
+	if l == nil || pair == nil || pair.Local == nil || pair.Remote == nil {
+		return
+	}
+	identity := upstreamPairIdentity{local: *pair.Local, remote: *pair.Remote}
+	l.selectedMu.Lock()
+	defer l.selectedMu.Unlock()
+	if l.selectedPair != nil && *l.selectedPair == identity {
+		return
+	}
+	l.selectedPair = &identity
+	remote := pair.Remote
+	route := "direct"
+	address, err := netip.ParseAddr(remote.Address)
+	endpoint := netip.AddrPort{}
+	if err == nil && remote.Port != 0 {
+		address = address.Unmap()
+		endpoint = netip.AddrPortFrom(address, remote.Port)
+	}
+	if address.IsLoopback() {
+		if l.proxyDialer != nil {
+			route = "tunnel"
+		}
+		l.tunnelsMu.Lock()
+		for _, tunnel := range l.tunnels {
+			if tunnel == nil || tunnel.listener == nil {
+				continue
+			}
+			listener, ok := tunnel.listener.Addr().(*net.TCPAddr)
+			if !ok || listener == nil {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(listener.IP)
+			if ok && netip.AddrPortFrom(ip.Unmap(), uint16(listener.Port)) == endpoint {
+				route = "tunnel"
+				endpoint = tunnel.target
+				break
+			}
+		}
+		l.tunnelsMu.Unlock()
+	}
+	attrs := []any{"leg", l.name, "route", route, "remote_candidate_type", remote.Typ.String(), "protocol", remote.Protocol.String(), "local_candidate_type", pair.Local.Typ.String()}
+	if endpoint.IsValid() && endpoint.Port() != 0 && !endpoint.Addr().IsLoopback() && !endpoint.Addr().IsUnspecified() {
+		attrs = append(attrs, "remote_ip", endpoint.Addr().String(), "remote_port", endpoint.Port())
+	} else {
+		attrs = append(attrs, "endpoint_status", "unavailable")
+	}
+	s.logger.Info("relay upstream selected candidate pair", attrs...)
 }
 
 // legEnded handles an unexpected end of a leg.
